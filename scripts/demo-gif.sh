@@ -87,7 +87,12 @@ done < <("$BAT" --color=always --style=plain --paging=never --theme=OneHalfDark 
 command_line "scala-cli $NAME"
 while IFS= read -r line; do
   line="${line%$'\r'}"
-  if [[ "$line" == *Compil* ]]; then emit 1000 "$line"$'\r\n'; else emit 150 "$line"$'\r\n'; fi
+  # Like the real run: compiling takes a while, then the program prints everything at once.
+  case "$line" in
+    *Compiling*) emit 300 "$line"$'\r\n' ;;
+    *Compiled*) emit 2000 "$line"$'\r\n' ;;
+    *) emit 0 "$line"$'\r\n' ;;
+  esac
 done <<<"$OUTPUT"
 
 emit 500 "$PROMPT"
