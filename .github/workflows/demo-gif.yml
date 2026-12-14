@@ -1,13 +1,13 @@
 name: Update demo gif
 
-# Renders the demo against the release tag. The library and the compiler plugin are published to the local ivy
+# Renders the demo against a release tag. The library and the compiler plugin are published to the local ivy
 # repository first, which scala-cli resolves before Maven Central: no need to wait up to an hour for Central to
 # serve the new version.
 on:
   push:
     tags:
       - 'v*'
-  # Manual re-run: pick the tag in "Use workflow from".
+  # Manual run: renders the latest release tag.
   workflow_dispatch:
 
 permissions:
@@ -19,8 +19,7 @@ concurrency:
 
 jobs:
   render:
-    name: Render demo gif for ${{ github.ref_name }}
-    if: startsWith(github.ref, 'refs/tags/v')
+    name: Render demo gif
     runs-on: ubuntu-latest
     env:
       DEMO: demo/redacted-example.scala
@@ -28,17 +27,29 @@ jobs:
       AGG_VERSION: v1.9.0
       NERD_FONTS_VERSION: v3.5.1
     steps:
-      - name: Checkout ${{ github.ref_name }}
+      - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           # pushes made with GITHUB_TOKEN don't trigger other workflows; the PAT lets the site rebuild.
           token: ${{ secrets.REDACTED_PAT }}
-      - name: Check the demo uses ${{ github.ref_name }}
+      # The library, the plugin and the demo come from the release tag; scripts/demo-gif.sh from this checkout, so
+      # that tags older than the script can be rendered too.
+      - name: Check out the release tag
         run: |
-          TAG_VERSION="${GITHUB_REF_NAME#v}"
-          if ! grep -q "redacted-plugin:$TAG_VERSION\$" "$DEMO"; then
-            echo "::error::$DEMO does not use redacted $TAG_VERSION"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            TAG="$GITHUB_REF_NAME"
+          else
+            TAG="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
+          fi
+          echo "Rendering the demo gif for $TAG"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "RELEASE=$RUNNER_TEMP/release" >> "$GITHUB_ENV"
+          git worktree add --detach "$RUNNER_TEMP/release" "$TAG"
+      - name: Check the demo uses ${{ env.TAG }}
+        run: |
+          if ! grep -q "redacted-plugin:${TAG#v}\$" "$RELEASE/$DEMO"; then
+            echo "::error::$DEMO does not use redacted ${TAG#v}"
             exit 1
           fi
       - name: Set up JDK 17
@@ -65,12 +76,13 @@ jobs:
             tar -xJ -C ~/.local/share/fonts
           fc-cache -f
       - name: Publish library and compiler plugin locally
+        working-directory: ${{ env.RELEASE }}
         run: |
           SCALA="$(sed -nE 's#^//> using scala (.*)#\1#p' "$DEMO")"
           sbt -batch "+redactedLibraryJVM/publishLocal" "++$SCALA redactedCompilerPlugin/publishLocal"
       - name: Render gif
         run: |
-          scripts/demo-gif.sh "$DEMO" "$RUNNER_TEMP/demo.gif"
+          scripts/demo-gif.sh "$RELEASE/$DEMO" "$RUNNER_TEMP/demo.gif"
       - name: Copy the gif onto main
         run: |
           git fetch origin main
@@ -81,4 +93,4 @@ jobs:
         with:
           branch: main
           file_pattern: ${{ env.GIFS }}
-          commit_message: "docs: update demo gif for ${{ github.ref_name }}"
+          commit_message: "docs: update demo gif for ${{ env.TAG }}"
