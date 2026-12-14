@@ -1,0 +1,84 @@
+name: Update demo gif
+
+# Renders the demo against the release tag. The library and the compiler plugin are published to the local ivy
+# repository first, which scala-cli resolves before Maven Central: no need to wait up to an hour for Central to
+# serve the new version.
+on:
+  push:
+    tags:
+      - 'v*'
+  # Manual re-run: pick the tag in "Use workflow from".
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demo-gif
+  cancel-in-progress: false
+
+jobs:
+  render:
+    name: Render demo gif for ${{ github.ref_name }}
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    env:
+      DEMO: demo/redacted-example.scala
+      GIFS: demo/redacted-example.gif redacted-docs/src/img/redacted-example.gif
+      AGG_VERSION: v1.9.0
+      NERD_FONTS_VERSION: v3.5.1
+    steps:
+      - name: Checkout ${{ github.ref_name }}
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          # pushes made with GITHUB_TOKEN don't trigger other workflows; the PAT lets the site rebuild.
+          token: ${{ secrets.REDACTED_PAT }}
+      - name: Check the demo uses ${{ github.ref_name }}
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          if ! grep -q "redacted-plugin:$TAG_VERSION\$" "$DEMO"; then
+            echo "::error::$DEMO does not use redacted $TAG_VERSION"
+            exit 1
+          fi
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+      - name: Setup sbt launcher
+        uses: sbt/setup-sbt@v1
+        with:
+          sbt-runner-version: 1.12.12
+          disk-cache: false
+      - name: Set up scala-cli
+        uses: VirtusLab/scala-cli-setup@v1
+      - name: Install agg, bat, jq and the Nerd Font
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bat jq
+          curl -fsSL -o /usr/local/bin/agg \
+            "https://github.com/asciinema/agg/releases/download/${AGG_VERSION}/agg-$(uname -m)-unknown-linux-gnu"
+          chmod +x /usr/local/bin/agg
+          mkdir -p ~/.local/share/fonts
+          curl -fsSL "https://github.com/ryanoasis/nerd-fonts/releases/download/${NERD_FONTS_VERSION}/DejaVuSansMono.tar.xz" |
+            tar -xJ -C ~/.local/share/fonts
+          fc-cache -f
+      - name: Publish library and compiler plugin locally
+        run: |
+          SCALA="$(sed -nE 's#^//> using scala (.*)#\1#p' "$DEMO")"
+          sbt -batch "+redactedLibraryJVM/publishLocal" "++$SCALA redactedCompilerPlugin/publishLocal"
+      - name: Render gif
+        run: |
+          scripts/demo-gif.sh "$DEMO" "$RUNNER_TEMP/demo.gif"
+      - name: Copy the gif onto main
+        run: |
+          git fetch origin main
+          git checkout -B main origin/main
+          for gif in $GIFS; do cp "$RUNNER_TEMP/demo.gif" "$gif"; done
+      - name: Commit to main
+        uses: stefanzweifel/git-auto-commit-action@v7
+        with:
+          branch: main
+          file_pattern: ${{ env.GIFS }}
+          commit_message: "docs: update demo gif for ${{ github.ref_name }}"
